@@ -4,7 +4,8 @@
   "description": "A script that checks Outlook for current events and indicates when a meeting is happening",
   "main": "index.js",
   "scripts": {
-    "start": "node ./index.js"
+    "start": "node ./index.js",
+    "test": "node test/timing.js"
   },
   "author": "",
   "license": "ISC",
