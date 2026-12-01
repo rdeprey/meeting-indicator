@@ -38,6 +38,8 @@ cp dev.env .env
 
 After copying the dev.env file, update the variable values in the new `.env` file with the appropriate values for your setup.
 
+**Work hours:** The display checks once a minute, Monday through Friday, from 9 a.m. up to 5 p.m. in the Pi’s local time zone. Set `WORK_TIME_ZONE=America/Los_Angeles` in `.env` (or use your own IANA time zone) if the Pi is set to UTC or another zone. Daylight saving is handled by the time zone. Run `npm test` to check the time logic without a calendar or LCD.
+
 **Variable Definitions**
 
 | Name                  | Expected Value                                                                                                                                                                                                          |

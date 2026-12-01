@@ -1,10 +1,16 @@
 const fetch = require('node-fetch')
 const cron = require('node-cron')
 const { DateTime } = require('luxon')
+const { CHECK_INTERVAL, isWithinWorkHours, calendarWindow, isMeetingHappeningNow } = require('./timing')
 const { getToken, tokenRequest, apiConfig } = require('./auth')
 
 // Makes environment variables available
 require('dotenv').config()
+
+const workTimeZone = process.env.WORK_TIME_ZONE || 'local'
+if (!DateTime.local().setZone(workTimeZone).isValid) {
+  throw new Error('WORK_TIME_ZONE must be a valid time zone, such as America/Los_Angeles')
+}
 
 // Initializes the Adafruit i2c LCD screen
 // Package details: https://www.npmjs.com/package/adafruit-i2c-lcd
@@ -40,21 +46,21 @@ const getUserId = async (apiOptions) => {
 }
 
 // Gets the calendar events from Outlook using the Microsoft Graph Explorer API
-const fetchMeetings = async () => {
+const fetchMeetings = async (now) => {
   const accessToken = await getAuthToken()
-  const currentDateTime = DateTime.utc().toString()
-  const thirtyMinutesFromNow = DateTime.utc().plus({ minutes: 30 }).toString()
+  const { start, end } = calendarWindow(now)
 
   const options = {
     headers: {
-      Authorization: `Bearer ${accessToken}`
+      Authorization: `Bearer ${accessToken}`,
+      Prefer: 'outlook.timezone="UTC"'
     }
   }
 
   const userId = await getUserId(options)
 
   // The OUTLOOK_CALENDAR_ID specifies which of your calendars to get meetings from
-  const endpointWithQueryParams = `https://graph.microsoft.com/v1.0/users/${userId}/calendars/${process.env.OUTLOOK_CALENDAR_ID}/calendarview?startdatetime=${currentDateTime}&enddatetime=${thirtyMinutesFromNow}`
+  const endpointWithQueryParams = `https://graph.microsoft.com/v1.0/users/${userId}/calendars/${process.env.OUTLOOK_CALENDAR_ID}/calendarview?startDateTime=${encodeURIComponent(start)}&endDateTime=${encodeURIComponent(end)}`
 
   const meetingRes = await fetch(endpointWithQueryParams, options)
   const { value: meetings } = await meetingRes.json()
@@ -62,79 +68,27 @@ const fetchMeetings = async () => {
   return meetings
 }
 
-// Checks if a meeting is currently in progress by comparing the current date/time to the dates/times for each meeting
-const isMeetingHappeningNow = (meetings) => {
-  const currentDateTime = DateTime.utc().toString()
-
-  if (!meetings || meetings.length === 0) {
-     return false
-  }
-
-  // Get meetings happening right now
-  const currentMeetings = meetings.filter((meeting) => {
-    if (
-      Date.parse(DateTime.fromISO(meeting.start.dateTime, { zone: "utc" }).toString()) <= Date.parse(currentDateTime) &&
-      Date.parse(DateTime.fromISO(meeting.end.dateTime, { zone: "utc" }).toString()) >= Date.parse(currentDateTime)
-    ) {
-      return true
-    }
-
-    return false
-  })
-
-  // If there's at least one meeting happening right now, then there
-  // are meetings currently happening.
-  if (currentMeetings.length > 0) {
-    return true
-  }
-
-  return false
-}
-
+// A slow calendar request should not let two checks race to write the display.
+let checking = false
 const start = async () => {
+  if (checking) return
+  checking = true
+
   try {
-    const currentDateTime = DateTime.utc()
-
-    // Numeric value representing day of week; 6 is Saturday and 7 is Sunday
-    const { weekday } = currentDateTime
-
-    if (weekday === 6 || weekday === 7) {
+    const now = DateTime.utc()
+    if (!isWithinWorkHours(now, workTimeZone)) {
       turnOffScreen()
       return
     }
 
-    // A date string representing the work start time (9 am) for the current date in UTC
-    const workStart = DateTime.utc(
-      currentDateTime.year,
-      currentDateTime.month,
-      currentDateTime.day,
-      14,
-      0,
-      0
-    ).toString()
-
-    // A date string representing the work end time (5 pm) for the current date in UTC
-    const workEnd = DateTime.utc(
-      currentDateTime.year,
-      currentDateTime.month,
-      currentDateTime.day,
-      22,
-      0,
-      0
-    ).toString()
-
-    // Turn off the screen outside of work hours
-    if (
-      Date.parse(workStart) > Date.parse(currentDateTime.toString()) ||
-      Date.parse(currentDateTime.toString()) > Date.parse(workEnd)
-    ) {
+    const meetings = await fetchMeetings(now)
+    const checkedAt = DateTime.utc()
+    if (!isWithinWorkHours(checkedAt, workTimeZone)) {
       turnOffScreen()
       return
     }
 
-    const meetings = await fetchMeetings()
-
-    const isHappeningNow = isMeetingHappeningNow(meetings)
+    const isHappeningNow = isMeetingHappeningNow(meetings, checkedAt)
 
     // Clear the previous message from the screen
     lcd.clear()
@@ -154,8 +108,10 @@ const start = async () => {
       `https://api.pushover.net/1/messages.json?title=Meeting+Indicator+Error&message=${error.message}&token=${process.env.PUSHOVER_TOKEN}&user=${process.env.PUSHOVER_USER}`,
       { method: 'POST' }
     )
+  } finally {
+    checking = false
   }
 }
 
-cron.schedule('*/15 * * * *', start) // runs once every 15 minutes
+cron.schedule(CHECK_INTERVAL, start) // runs once a minute
 start()
